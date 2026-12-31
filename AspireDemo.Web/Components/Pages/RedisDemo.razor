@@ -1,0 +1,264 @@
+@page "/redis"
+@rendermode InteractiveServer
+
+@inject RedisDemoApiClient RedisApi
+
+<PageTitle>Redis Cache Demo</PageTitle>
+
+<h1>Redis Cache Demo</h1>
+<p>Interactive examples backed by the Aspire-managed Redis container via <code>AspireDemo.ApiService</code>.</p>
+
+@if (!string.IsNullOrEmpty(errorMessage))
+{
+    <div class="alert alert-danger" role="alert">@errorMessage</div>
+}
+
+<div class="row g-4">
+    <!-- 1. Cache-Aside Pattern -->
+    <div class="col-12">
+        <div class="card">
+            <div class="card-header d-flex justify-content-between align-items-center">
+                <strong>1. Cache-Aside Pattern (Products with 30s TTL)</strong>
+                <button class="btn btn-sm btn-outline-secondary" @onclick="RefreshProductsAsync" disabled="@isBusy">
+                    Refresh Status
+                </button>
+            </div>
+            <div class="card-body">
+                <p class="text-muted mb-3">
+                    First fetch simulates a slow 400ms database query and stores the result in Redis for 30 seconds.
+                    Subsequent fetches return immediately from Redis.
+                </p>
+
+                @if (products is not null)
+                {
+                    <table class="table table-sm align-middle">
+                        <thead>
+                            <tr>
+                                <th>ID</th>
+                                <th>Product</th>
+                                <th>Category</th>
+                                <th>Redis Status</th>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var item in products)
+                            {
+                                <tr>
+                                    <td>@item.Id</td>
+                                    <td>@item.Name</td>
+                                    <td>@item.Category</td>
+                                    <td>
+                                        @if (item.IsCached)
+                                        {
+                                            <span class="badge bg-success">Cached (@item.TtlSeconds s left)</span>
+                                        }
+                                        else
+                                        {
+                                            <span class="badge bg-secondary">Not Cached</span>
+                                        }
+                                    </td>
+                                    <td>
+                                        <button class="btn btn-sm btn-primary me-1" @onclick="() => FetchProductAsync(item.Id)" disabled="@isBusy">
+                                            Fetch
+                                        </button>
+                                        <button class="btn btn-sm btn-outline-danger" @onclick="() => InvalidateProductAsync(item.Id)" disabled="@isBusy">
+                                            Invalidate
+                                        </button>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                }
+
+                @if (lastProductResult is not null)
+                {
+                    var isRedis = lastProductResult.Source == "redis";
+                    <div class="alert @(isRedis ? "alert-success" : "alert-warning") mb-0">
+                        <div>
+                            <strong>@lastProductResult.Product.Name</strong> ($@lastProductResult.Product.Price.ToString("F2"))
+                        </div>
+                        <small>
+                            Source: <strong>@lastProductResult.Source.ToUpperInvariant()</strong> |
+                            Latency: <strong>@lastProductResult.ElapsedMs ms</strong> |
+                            TTL: <strong>@(lastProductResult.TtlSeconds?.ToString("F1") ?? "-") s</strong>
+                        </small>
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+
+    <!-- 2. Distributed Atomic Counter -->
+    <div class="col-md-5">
+        <div class="card h-100">
+            <div class="card-header">
+                <strong>2. Distributed Atomic Counter (<code>INCR</code>)</strong>
+            </div>
+            <div class="card-body">
+                <p class="text-muted">
+                    Stored in Redis key <code>@(counter?.Key ?? "demo:distributed-counter")</code>.
+                    Unlike the in-memory Counter page, this value persists across reloads and browser tabs.
+                </p>
+                <p class="display-5 mb-3">@(counter?.Count ?? 0)</p>
+                <div class="d-flex gap-2">
+                    <button class="btn btn-primary" @onclick="IncrementCounterAsync" disabled="@isBusy">Increment</button>
+                    <button class="btn btn-outline-secondary" @onclick="RefreshCounterAsync" disabled="@isBusy">Refresh</button>
+                    <button class="btn btn-outline-danger" @onclick="ResetCounterAsync" disabled="@isBusy">Reset</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 3. Key-Value Store with TTL -->
+    <div class="col-md-7">
+        <div class="card h-100">
+            <div class="card-header">
+                <strong>3. Key-Value Store with TTL</strong>
+            </div>
+            <div class="card-body">
+                <div class="row g-2 mb-3">
+                    <div class="col-sm-4">
+                        <label class="form-label">Key</label>
+                        <input class="form-control" @bind="kvKey" placeholder="e.g. greeting" />
+                    </div>
+                    <div class="col-sm-5">
+                        <label class="form-label">Value</label>
+                        <input class="form-control" @bind="kvValue" placeholder="Enter value" />
+                    </div>
+                    <div class="col-sm-3">
+                        <label class="form-label">TTL (s)</label>
+                        <input type="number" min="1" max="3600" class="form-control" @bind="kvTtlSeconds" />
+                    </div>
+                </div>
+                <div class="d-flex gap-2 mb-3">
+                    <button class="btn btn-primary" @onclick="SetKeyValueAsync" disabled="@isBusy">Set</button>
+                    <button class="btn btn-outline-primary" @onclick="GetKeyValueAsync" disabled="@isBusy">Get</button>
+                    <button class="btn btn-outline-danger" @onclick="DeleteKeyValueAsync" disabled="@isBusy">Delete</button>
+                </div>
+                @if (!string.IsNullOrEmpty(kvMessage))
+                {
+                    <div class="alert alert-info mb-0">@kvMessage</div>
+                }
+            </div>
+        </div>
+    </div>
+</div>
+
+@code {
+    private ProductSummary[]? products;
+    private CachedProductResponse? lastProductResult;
+    private CounterResponse? counter;
+
+    private string kvKey = "greeting";
+    private string kvValue = "Hello from .NET Aspire + Redis!";
+    private int kvTtlSeconds = 60;
+    private string? kvMessage;
+
+    private bool isBusy;
+    private string? errorMessage;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await RunSafeAsync(async () =>
+        {
+            products = await RedisApi.GetProductsAsync();
+            counter = await RedisApi.GetCounterAsync();
+        });
+    }
+
+    private Task RefreshProductsAsync() => RunSafeAsync(async () =>
+    {
+        products = await RedisApi.GetProductsAsync();
+    });
+
+    private Task FetchProductAsync(int id) => RunSafeAsync(async () =>
+    {
+        lastProductResult = await RedisApi.GetProductAsync(id);
+        products = await RedisApi.GetProductsAsync();
+    });
+
+    private Task InvalidateProductAsync(int id) => RunSafeAsync(async () =>
+    {
+        await RedisApi.InvalidateProductCacheAsync(id);
+        if (lastProductResult?.Product.Id == id)
+        {
+            lastProductResult = null;
+        }
+        products = await RedisApi.GetProductsAsync();
+    });
+
+    private Task RefreshCounterAsync() => RunSafeAsync(async () =>
+    {
+        counter = await RedisApi.GetCounterAsync();
+    });
+
+    private Task IncrementCounterAsync() => RunSafeAsync(async () =>
+    {
+        counter = await RedisApi.IncrementCounterAsync();
+    });
+
+    private Task ResetCounterAsync() => RunSafeAsync(async () =>
+    {
+        counter = await RedisApi.ResetCounterAsync();
+    });
+
+    private Task SetKeyValueAsync() => RunSafeAsync(async () =>
+    {
+        if (string.IsNullOrWhiteSpace(kvKey) || string.IsNullOrWhiteSpace(kvValue))
+        {
+            kvMessage = "Key and Value are required.";
+            return;
+        }
+
+        var result = await RedisApi.SetKeyValueAsync(kvKey.Trim(), kvValue, kvTtlSeconds);
+        kvMessage = result is not null
+            ? $"Saved '{result.Key}' = '{result.Value}' (TTL: {result.TtlSeconds}s)."
+            : "Failed to save key.";
+    });
+
+    private Task GetKeyValueAsync() => RunSafeAsync(async () =>
+    {
+        if (string.IsNullOrWhiteSpace(kvKey))
+        {
+            kvMessage = "Key is required.";
+            return;
+        }
+
+        var result = await RedisApi.GetKeyValueAsync(kvKey.Trim());
+        kvMessage = result is not null
+            ? $"Found '{result.Key}' = '{result.Value}' (TTL remaining: {result.TtlSeconds?.ToString("F1") ?? "none"}s)."
+            : $"Key '{kvKey.Trim()}' not found or expired.";
+    });
+
+    private Task DeleteKeyValueAsync() => RunSafeAsync(async () =>
+    {
+        if (string.IsNullOrWhiteSpace(kvKey))
+        {
+            kvMessage = "Key is required.";
+            return;
+        }
+
+        await RedisApi.DeleteKeyValueAsync(kvKey.Trim());
+        kvMessage = $"Deleted key '{kvKey.Trim()}'.";
+    });
+
+    private async Task RunSafeAsync(Func<Task> action)
+    {
+        isBusy = true;
+        errorMessage = null;
+        try
+        {
+            await action();
+        }
+        catch (Exception ex)
+        {
+            errorMessage = $"API error: {ex.Message}";
+        }
+        finally
+        {
+            isBusy = false;
+        }
+    }
+}

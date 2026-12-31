@@ -1,0 +1,41 @@
+@ApiService_HostAddress = http://localhost:5522
+
+GET {{ApiService_HostAddress}}/weatherforecast/
+Accept: application/json
+
+### List products and their Redis cache status
+GET {{ApiService_HostAddress}}/products
+Accept: application/json
+
+### Fetch product 1 (first call = database miss ~400ms, subsequent calls = Redis hit)
+GET {{ApiService_HostAddress}}/products/1
+Accept: application/json
+
+### Invalidate product 1 from Redis cache
+DELETE {{ApiService_HostAddress}}/products/1/cache
+
+### Get distributed Redis counter
+GET {{ApiService_HostAddress}}/redis/counter
+Accept: application/json
+
+### Increment distributed Redis counter (atomic INCR)
+POST {{ApiService_HostAddress}}/redis/counter/increment
+
+### Reset distributed Redis counter
+POST {{ApiService_HostAddress}}/redis/counter/reset
+
+### Store a key-value entry in Redis with a 60s TTL
+PUT {{ApiService_HostAddress}}/redis/kv/greeting
+Content-Type: application/json
+
+{
+  "value": "Hello from .NET Aspire + Redis!",
+  "ttlSeconds": 60
+}
+
+### Read a key-value entry from Redis
+GET {{ApiService_HostAddress}}/redis/kv/greeting
+Accept: application/json
+
+### Delete a key-value entry from Redis
+DELETE {{ApiService_HostAddress}}/redis/kv/greeting
